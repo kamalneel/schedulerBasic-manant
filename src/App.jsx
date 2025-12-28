@@ -1,14 +1,15 @@
 import { useState } from 'react'
-import StudentInputForm from './components/StudentInputForm'
-import ScheduleResults from './components/ScheduleResults'
-import StudentList from './components/StudentList'
+import QuickAddForm from './components/QuickAddForm'
+import StickyBoard from './components/StickyBoard'
+import ClassroomBoard from './components/ClassroomBoard'
 import { generateSchedules } from './utils/scheduler'
 import { generateSampleStudents } from './utils/sampleData'
 
 function App() {
   const [students, setStudents] = useState([])
   const [schedules, setSchedules] = useState(null)
-  const [isGenerating, setIsGenerating] = useState(false)
+  const [isScheduling, setIsScheduling] = useState(false)
+  const [showTransition, setShowTransition] = useState(false)
 
   const handleAddStudent = (studentData) => {
     const newStudent = {
@@ -27,109 +28,93 @@ function App() {
 
   const handleGenerateSchedules = () => {
     if (students.length === 0) {
-      alert('Please add at least one student before generating schedules.')
       return
     }
-    setIsGenerating(true)
-    // Small delay to show loading state
+    
+    setIsScheduling(true)
+    setShowTransition(true)
+    
+    // Delay for visual effect
     setTimeout(() => {
       const result = generateSchedules(students)
       setSchedules(result)
-      setIsGenerating(false)
-    }, 100)
+      setIsScheduling(false)
+      
+      // Keep transition state for animation
+      setTimeout(() => {
+        setShowTransition(false)
+      }, 500)
+    }, 800)
   }
 
   const handleReset = () => {
+    setShowTransition(true)
+    setTimeout(() => {
+      setSchedules(null)
+      setShowTransition(false)
+    }, 300)
+  }
+
+  const handleFullReset = () => {
     setStudents([])
     setSchedules(null)
   }
 
   return (
-    <div className="min-h-screen bg-rh-dark text-white">
-      <div className="container mx-auto px-4 py-8">
-        <header className="mb-8">
-          <h1 className="text-4xl font-bold mb-2">Basic Scheduler</h1>
-          <p className="text-gray-400">High School Course Scheduling System</p>
-        </header>
-
-        {/* Quick Test Section */}
-        <div className="mb-8 bg-rh-dark-gray rounded-lg p-6 border border-gray-800">
-          <h2 className="text-xl font-semibold mb-4">Quick Test with Sample Data</h2>
-          <p className="text-gray-400 mb-4">Load pre-generated sample students to quickly test the scheduling system.</p>
-          <div className="flex flex-wrap gap-3">
-            <button
-              onClick={() => handleLoadSampleData(10)}
-              className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg transition-colors"
-            >
-              Load 10 Students
-            </button>
-            <button
-              onClick={() => handleLoadSampleData(20)}
-              className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg transition-colors"
-            >
-              Load 20 Students
-            </button>
-            <button
-              onClick={() => handleLoadSampleData(50)}
-              className="px-6 py-3 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-lg transition-colors"
-            >
-              Load 50 Students
-            </button>
-            <button
-              onClick={() => handleLoadSampleData(100)}
-              className="px-6 py-3 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-lg transition-colors"
-            >
-              Load 100 Students
-            </button>
+    <div className="app-container">
+      {/* Background texture */}
+      <div className="bg-texture" />
+      
+      {/* Header */}
+      <header className="app-header">
+        <div className="header-content">
+          <div className="logo-section">
+            <span className="logo-icon">✨</span>
+            <div>
+              <h1 className="app-title">Sticky<span>Scheduler</span></h1>
+              <p className="app-subtitle">Organize students like sticky notes on a board</p>
+            </div>
           </div>
+          
+          {students.length > 0 && (
+            <button onClick={handleFullReset} className="clear-all-btn">
+              🗑️ Clear All
+            </button>
+          )}
         </div>
+      </header>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          <div>
-            <StudentInputForm 
+      {/* Main Content */}
+      <main className="app-main">
+        <div className={`main-layout ${schedules ? 'has-results' : ''}`}>
+          
+          {/* Left side: Input Form */}
+          <aside className={`sidebar ${schedules ? 'collapsed' : ''}`}>
+            <QuickAddForm 
               onAddStudent={handleAddStudent}
               currentCount={students.length}
+              onLoadSample={handleLoadSampleData}
             />
-            
-            {students.length > 0 && (
-              <div className="mt-6 bg-rh-dark-gray rounded-lg p-6 border border-gray-800">
-                <div className="flex justify-between items-center mb-4">
-                  <h2 className="text-2xl font-semibold">Students ({students.length})</h2>
-                  <button
-                    onClick={handleReset}
-                    className="px-4 py-2 bg-red-600 hover:bg-red-700 rounded-lg transition-colors"
-                  >
-                    Reset All
-                  </button>
-                </div>
-                
-                <div className="mb-4">
-                  <button
-                    onClick={handleGenerateSchedules}
-                    disabled={isGenerating || students.length === 0}
-                    className="w-full py-4 bg-rh-green hover:bg-[#00B304] disabled:bg-gray-600 disabled:cursor-not-allowed text-black text-lg font-bold rounded-lg transition-colors"
-                  >
-                    {isGenerating ? 'Generating Schedules...' : '🗓️ Generate Schedules Now'}
-                  </button>
-                </div>
+          </aside>
 
-                <StudentList students={students} />
-              </div>
+          {/* Right side: Board View */}
+          <section className={`board-section ${showTransition ? 'transitioning' : ''}`}>
+            {!schedules ? (
+              <StickyBoard 
+                students={students}
+                onSchedule={handleGenerateSchedules}
+                isScheduling={isScheduling}
+              />
+            ) : (
+              <ClassroomBoard 
+                schedules={schedules}
+                students={students}
+                onReset={handleReset}
+              />
             )}
-          </div>
-
-          <div>
-            {schedules && (
-              <ScheduleResults schedules={schedules} students={students} />
-            )}
-            {!schedules && students.length > 0 && (
-              <div className="bg-rh-dark-gray rounded-lg p-8 border border-gray-800 text-center text-gray-400">
-                <p className="text-lg">👆 Click "Generate Schedules Now" to create student schedules</p>
-              </div>
-            )}
-          </div>
+          </section>
         </div>
-      </div>
+      </main>
     </div>
   )
 }

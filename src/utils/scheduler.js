@@ -1,138 +1,262 @@
-import { SUBJECT_CATEGORIES, PERIODS, MAX_CLASS_SIZE, TEACHERS } from '../data/subjects'
+import { SUBJECT_CATEGORIES, PERIODS, MAX_CLASS_SIZE } from '../data/subjects'
 
 /**
- * Generate schedules for all students
- * This algorithm:
- * 1. Tries to assign students to their top preferences first
- * 2. Avoids period conflicts
- * 3. Respects class capacity limits
+ * OPTIMIZED SCHEDULER
+ * 
+ * Constraints:
+ * 1. Student Constraint: Each student takes exactly 4 courses (one per category)
+ *    - They provide 3 ranked preferences per category
+ *    - They get assigned their 1st, 2nd, or 3rd choice based on availability
+ * 
+ * 2. Teacher Constraint: ONE teacher per course
+ *    - Each course can only have ONE section per period
+ *    - A course can run in multiple periods (same teacher, different times)
+ * 
+ * 3. Period Constraint: A student cannot be in two classes at the same time
+ * 
+ * 4. Capacity Constraint: Each section has a max size (balanced distribution)
+ * 
+ * 5. Optimization Goal: MINIMIZE the number of distinct courses offered
+ *    - Consolidate students into fewer courses when possible
+ *    - Use 2nd/3rd choices strategically to reduce total courses needed
  */
+
 export function generateSchedules(students) {
-  // Initialize class offerings - each subject offered in multiple periods
-  const classOfferings = initializeClassOfferings()
+  if (students.length === 0) {
+    return {
+      assignments: {},
+      enrollments: {},
+      stats: getEmptyStats(),
+      offeredCourses: {}
+    }
+  }
+
+  // Step 1: Analyze demand for each course
+  const demand = analyzeDemand(students)
   
-  // Track assignments: { studentId: { subject: { class, period } } }
+  // Step 2: Select which courses to offer (minimize while covering all students)
+  const offeredCourses = selectCoursesToOffer(demand, students)
+  
+  // Step 3: Assign students to courses and periods
+  const { assignments, enrollments } = assignStudents(students, offeredCourses)
+  
+  // Step 4: Calculate statistics
+  const stats = calculateStatistics(students, assignments, enrollments, offeredCourses)
+  
+  return {
+    assignments,
+    enrollments,
+    stats,
+    offeredCourses
+  }
+}
+
+/**
+ * Step 1: Analyze how many students want each course
+ */
+function analyzeDemand(students) {
+  const demand = {}
+  
+  Object.keys(SUBJECT_CATEGORIES).forEach(category => {
+    demand[category] = {}
+    SUBJECT_CATEGORIES[category].forEach(course => {
+      demand[category][course] = {
+        first: 0,      // Students with this as 1st choice
+        second: 0,     // Students with this as 2nd choice
+        third: 0,      // Students with this as 3rd choice
+        total: 0,      // Total students interested
+        weighted: 0,   // Weighted score (1st=3, 2nd=2, 3rd=1)
+        students: []   // List of student IDs interested
+      }
+    })
+  })
+  
+  students.forEach(student => {
+    Object.keys(SUBJECT_CATEGORIES).forEach(category => {
+      const prefs = student.preferences[category] || []
+      
+      if (prefs[0] && demand[category][prefs[0]]) {
+        demand[category][prefs[0]].first++
+        demand[category][prefs[0]].total++
+        demand[category][prefs[0]].weighted += 3
+        demand[category][prefs[0]].students.push(student.id)
+      }
+      if (prefs[1] && demand[category][prefs[1]]) {
+        demand[category][prefs[1]].second++
+        demand[category][prefs[1]].total++
+        demand[category][prefs[1]].weighted += 2
+        if (!demand[category][prefs[1]].students.includes(student.id)) {
+          demand[category][prefs[1]].students.push(student.id)
+        }
+      }
+      if (prefs[2] && demand[category][prefs[2]]) {
+        demand[category][prefs[2]].third++
+        demand[category][prefs[2]].total++
+        demand[category][prefs[2]].weighted += 1
+        if (!demand[category][prefs[2]].students.includes(student.id)) {
+          demand[category][prefs[2]].students.push(student.id)
+        }
+      }
+    })
+  })
+  
+  return demand
+}
+
+/**
+ * Step 2: Select which courses to offer
+ * Goal: Minimize courses while ensuring every student can be assigned
+ * 
+ * Strategy:
+ * 1. A student is "covered" if at least one of their 3 preferences is offered
+ * 2. Greedily add courses that cover the most uncovered students
+ * 3. Stop when all students are covered
+ */
+function selectCoursesToOffer(demand, students) {
+  const offered = {}
+  
+  Object.keys(SUBJECT_CATEGORIES).forEach(category => {
+    offered[category] = []
+    
+    // Get all courses with any demand, sorted by weighted demand
+    const coursesWithDemand = Object.entries(demand[category])
+      .filter(([_, d]) => d.total > 0)
+      .sort((a, b) => b[1].weighted - a[1].weighted)
+    
+    if (coursesWithDemand.length === 0) {
+      return
+    }
+    
+    // Track which students still need coverage
+    const uncoveredStudents = new Set(students.map(s => s.id))
+    
+    // Greedy selection: add courses until all students are covered
+    for (const [course, courseData] of coursesWithDemand) {
+      if (uncoveredStudents.size === 0) {
+        break
+      }
+      
+      // Count how many uncovered students this course would cover
+      const wouldCover = courseData.students.filter(sid => uncoveredStudents.has(sid))
+      
+      if (wouldCover.length > 0) {
+        // Add this course
+        offered[category].push(course)
+        
+        // Mark students who have this course in their preferences as covered
+        students.forEach(student => {
+          const prefs = student.preferences[category] || []
+          if (prefs.includes(course)) {
+            uncoveredStudents.delete(student.id)
+          }
+        })
+      }
+    }
+    
+    // Ensure at least one course per category
+    if (offered[category].length === 0 && coursesWithDemand.length > 0) {
+      offered[category].push(coursesWithDemand[0][0])
+    }
+  })
+  
+  return offered
+}
+
+/**
+ * Step 3: Assign students to courses and periods
+ * 
+ * Constraints enforced:
+ * - Student can only be in one class per period
+ * - Each course has only one section per period (one teacher)
+ * - Try to give students their highest preference that fits
+ */
+function assignStudents(students, offeredCourses) {
+  // Initialize enrollments for offered courses only
+  const enrollments = {}
+  Object.keys(SUBJECT_CATEGORIES).forEach(category => {
+    offeredCourses[category].forEach(course => {
+      enrollments[course] = {}
+      PERIODS.forEach(period => {
+        enrollments[course][period] = []
+      })
+    })
+  })
+  
+  // Initialize assignments
   const assignments = {}
   students.forEach(student => {
     assignments[student.id] = {}
   })
-
-  // Track class enrollments: { className: { period: [studentIds] } }
-  const enrollments = {}
-  Object.keys(SUBJECT_CATEGORIES).forEach(category => {
-    SUBJECT_CATEGORIES[category].forEach(className => {
-      enrollments[className] = {}
-      PERIODS.forEach(period => {
-        enrollments[className][period] = []
-      })
-    })
-  })
-
-  // Process students in order, trying to give priority to earlier students
-  // (in a real system, you might randomize or use other criteria)
-  students.forEach(student => {
+  
+  // Sort students randomly to avoid bias (could also prioritize by some criteria)
+  const shuffledStudents = [...students].sort(() => Math.random() - 0.5)
+  
+  // Assign each student
+  shuffledStudents.forEach(student => {
     const studentSchedule = {}
-
-    // Process each category
-    Object.keys(SUBJECT_CATEGORIES).forEach(category => {
+    const usedPeriods = new Set()
+    
+    // Process categories in random order to avoid systematic bias
+    const categories = Object.keys(SUBJECT_CATEGORIES).sort(() => Math.random() - 0.5)
+    
+    categories.forEach(category => {
       const prefs = student.preferences[category] || []
+      let assigned = false
       
-      // Try preferences in order (1st, 2nd, 3rd)
-      for (let rank = 0; rank < prefs.length; rank++) {
-        const className = prefs[rank]
-        if (!className) continue
-
-        // Try to find a period that doesn't conflict
-        const assignedPeriod = findAvailablePeriod(
-          className,
-          studentSchedule,
-          enrollments,
-          MAX_CLASS_SIZE
-        )
-
-        if (assignedPeriod) {
+      // Try each preference in order (1st, 2nd, 3rd)
+      for (let rank = 0; rank < prefs.length && !assigned; rank++) {
+        const course = prefs[rank]
+        
+        // Skip if course is not being offered
+        if (!offeredCourses[category] || !offeredCourses[category].includes(course)) {
+          continue
+        }
+        
+        // Find an available period for this course
+        // Sort periods by current enrollment (prefer balanced distribution)
+        const availablePeriods = PERIODS
+          .filter(period => !usedPeriods.has(period))
+          .sort((a, b) => {
+            const enrollA = enrollments[course]?.[a]?.length || 0
+            const enrollB = enrollments[course]?.[b]?.length || 0
+            return enrollA - enrollB  // Prefer less-full sections
+          })
+        
+        for (const period of availablePeriods) {
+          const currentEnrollment = enrollments[course]?.[period]?.length || 0
+          
+          // Check capacity
+          if (currentEnrollment >= MAX_CLASS_SIZE) {
+            continue
+          }
+          
+          // Assign the student!
           studentSchedule[category] = {
-            class: className,
-            period: assignedPeriod,
+            class: course,
+            period: period,
             preferenceRank: rank + 1
           }
-          enrollments[className][assignedPeriod].push(student.id)
-          break // Found a spot, move to next category
+          enrollments[course][period].push(student.id)
+          usedPeriods.add(period)
+          assigned = true
+          break
         }
       }
+      
+      // If not assigned, student couldn't get any of their choices for this category
+      // This indicates we may need to offer more courses or the problem is infeasible
     })
-
+    
     assignments[student.id] = studentSchedule
   })
-
-  // Calculate statistics
-  const stats = calculateStatistics(students, assignments, enrollments)
-
-  return {
-    assignments,
-    enrollments,
-    stats
-  }
-}
-
-/**
- * Initialize class offerings - each class available in all 4 periods
- */
-function initializeClassOfferings() {
-  const offerings = {}
-  Object.keys(SUBJECT_CATEGORIES).forEach(category => {
-    offerings[category] = {}
-    SUBJECT_CATEGORIES[category].forEach(className => {
-      offerings[category][className] = PERIODS
-    })
-  })
-  return offerings
-}
-
-/**
- * Find an available period for a class that doesn't conflict with student's existing schedule
- */
-function findAvailablePeriod(className, studentSchedule, enrollments, maxSize) {
-  // Get periods where this class is offered (all periods for now)
-  const availablePeriods = [...PERIODS]
   
-  // Filter out periods that conflict with already assigned classes
-  const nonConflictPeriods = availablePeriods.filter(period => {
-    // Check if this period is already taken by another class
-    const hasConflict = Object.values(studentSchedule).some(
-      assignment => assignment.period === period
-    )
-    return !hasConflict
-  })
-
-  // Sort periods by current enrollment (prefer less full classes for better distribution)
-  nonConflictPeriods.sort((a, b) => {
-    const enrollmentA = enrollments[className][a]?.length || 0
-    const enrollmentB = enrollments[className][b]?.length || 0
-    
-    // Prefer periods with fewer students, but both must be under max
-    if (enrollmentA >= maxSize && enrollmentB < maxSize) return 1
-    if (enrollmentB >= maxSize && enrollmentA < maxSize) return -1
-    return enrollmentA - enrollmentB
-  })
-
-  // Return first available period that's under capacity
-  for (const period of nonConflictPeriods) {
-    const currentEnrollment = enrollments[className][period]?.length || 0
-    if (currentEnrollment < maxSize) {
-      return period
-    }
-  }
-
-  // If all periods are full, we could still assign (over capacity)
-  // Or return null to indicate no assignment possible
-  return nonConflictPeriods.length > 0 ? nonConflictPeriods[0] : null
+  return { assignments, enrollments }
 }
 
 /**
- * Calculate statistics about the schedule
+ * Calculate comprehensive statistics
  */
-function calculateStatistics(students, assignments, enrollments) {
+function calculateStatistics(students, assignments, enrollments, offeredCourses) {
   let totalAssigned = 0
   let totalFirstChoice = 0
   let totalSecondChoice = 0
@@ -142,132 +266,113 @@ function calculateStatistics(students, assignments, enrollments) {
   let studentsWith2 = 0
   let studentsWith1 = 0
   let studentsWith0 = 0
-
+  
   const categoryCounts = {
     math: 0,
     science: 0,
     history: 0,
     english: 0
   }
-
+  
   students.forEach(student => {
     const schedule = assignments[student.id] || {}
     const assignedCount = Object.keys(schedule).length
     totalAssigned += assignedCount
-
-    // Count preference ranks and categories
+    
     Object.entries(schedule).forEach(([category, assignment]) => {
       if (assignment.preferenceRank === 1) totalFirstChoice++
       if (assignment.preferenceRank === 2) totalSecondChoice++
       if (assignment.preferenceRank === 3) totalThirdChoice++
       
-      // Count by category
       if (categoryCounts.hasOwnProperty(category)) {
         categoryCounts[category]++
       }
     })
-
-    // Count students by number of classes assigned
+    
     if (assignedCount === 4) studentsWithAll4++
     else if (assignedCount === 3) studentsWith3++
     else if (assignedCount === 2) studentsWith2++
     else if (assignedCount === 1) studentsWith1++
     else studentsWith0++
   })
-
-  // Calculate class size statistics
-  const classSizeStats = {}
-  Object.keys(enrollments).forEach(className => {
+  
+  // Count courses offered per category
+  const coursesOfferedByCategory = {}
+  let totalCoursesOffered = 0
+  Object.keys(SUBJECT_CATEGORIES).forEach(category => {
+    const count = offeredCourses[category]?.length || 0
+    coursesOfferedByCategory[category] = count
+    totalCoursesOffered += count
+  })
+  
+  // Count active sections (course-period pairs with students)
+  let totalActiveSections = 0
+  const sectionDetails = []
+  Object.keys(enrollments).forEach(course => {
     PERIODS.forEach(period => {
-      const size = enrollments[className][period]?.length || 0
-      if (size > 0) {
-        const key = `${className} - Period ${period}`
-        classSizeStats[key] = size
+      const count = enrollments[course][period]?.length || 0
+      if (count > 0) {
+        totalActiveSections++
+        sectionDetails.push({
+          course,
+          period,
+          students: count
+        })
       }
     })
   })
-
-  // Calculate teacher statistics
-  const teacherStats = calculateTeacherStats(enrollments)
-
+  
+  // Calculate average class size
+  const classSizes = sectionDetails.map(s => s.students)
+  const avgClassSize = classSizes.length > 0 
+    ? (classSizes.reduce((a, b) => a + b, 0) / classSizes.length).toFixed(1)
+    : '0'
+  
   return {
     totalStudents: students.length,
     totalAssigned,
     totalFirstChoice,
     totalSecondChoice,
     totalThirdChoice,
+    firstChoiceRate: students.length > 0 
+      ? ((totalFirstChoice / (students.length * 4)) * 100).toFixed(1) + '%'
+      : '0%',
     studentsWithAll4,
     studentsWith3,
     studentsWith2,
     studentsWith1,
     studentsWith0,
     categoryCounts,
-    classSizeStats,
-    teacherStats,
-    averageClassesPerStudent: students.length > 0 ? (totalAssigned / students.length).toFixed(2) : '0.00'
+    coursesOfferedByCategory,
+    totalCoursesOffered,
+    totalActiveSections,
+    avgClassSize,
+    sectionDetails,
+    averageClassesPerStudent: students.length > 0 
+      ? (totalAssigned / students.length).toFixed(2) 
+      : '0.00'
   }
 }
 
-/**
- * Find the teacher for a given class
- */
-function findTeacherForClass(className) {
-  for (const category of Object.keys(TEACHERS)) {
-    for (const teacher of TEACHERS[category]) {
-      if (teacher.subjects.includes(className)) {
-        return teacher
-      }
-    }
+function getEmptyStats() {
+  return {
+    totalStudents: 0,
+    totalAssigned: 0,
+    totalFirstChoice: 0,
+    totalSecondChoice: 0,
+    totalThirdChoice: 0,
+    firstChoiceRate: '0%',
+    studentsWithAll4: 0,
+    studentsWith3: 0,
+    studentsWith2: 0,
+    studentsWith1: 0,
+    studentsWith0: 0,
+    categoryCounts: { math: 0, science: 0, history: 0, english: 0 },
+    coursesOfferedByCategory: { math: 0, science: 0, history: 0, english: 0 },
+    totalCoursesOffered: 0,
+    totalActiveSections: 0,
+    avgClassSize: '0',
+    sectionDetails: [],
+    averageClassesPerStudent: '0.00'
   }
-  return null
-}
-
-/**
- * Calculate teacher workload statistics
- */
-function calculateTeacherStats(enrollments) {
-  const teacherWorkload = {}
-  
-  // Initialize all teachers with 0 students
-  Object.keys(TEACHERS).forEach(category => {
-    TEACHERS[category].forEach(teacher => {
-      teacherWorkload[teacher.id] = {
-        id: teacher.id,
-        name: teacher.name,
-        category,
-        subjects: teacher.subjects,
-        totalStudents: 0,
-        classesTaught: [],
-        periodBreakdown: {}
-      }
-    })
-  })
-
-  // Calculate workload based on enrollments
-  Object.keys(enrollments).forEach(className => {
-    const teacher = findTeacherForClass(className)
-    if (!teacher) return
-
-    PERIODS.forEach(period => {
-      const studentCount = enrollments[className][period]?.length || 0
-      if (studentCount > 0) {
-        teacherWorkload[teacher.id].totalStudents += studentCount
-        
-        const classKey = `${className} (Period ${period})`
-        if (!teacherWorkload[teacher.id].classesTaught.includes(classKey)) {
-          teacherWorkload[teacher.id].classesTaught.push(classKey)
-        }
-        
-        if (!teacherWorkload[teacher.id].periodBreakdown[period]) {
-          teacherWorkload[teacher.id].periodBreakdown[period] = 0
-        }
-        teacherWorkload[teacher.id].periodBreakdown[period] += studentCount
-      }
-    })
-  })
-
-  // Convert to array and sort by total students
-  return Object.values(teacherWorkload)
-    .filter(t => t.totalStudents > 0)
-    .sort((a, b) => b.totalStudents - a.totalStudents)
 }
